@@ -4,6 +4,8 @@
 A browser game that uses hand tracking and a custom-trained model to check each letter you sign.
 
 ▶️ **Play:** https://bloomymarsh.github.io/sign-your-name/
+<img width="1152" height="648" alt="Sign Your Name" src="https://github.com/user-attachments/assets/0c19c5b1-8623-4836-9362-eca3d9095d1d" />
+
 
 ---
 
