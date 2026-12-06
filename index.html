@@ -1,0 +1,1470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Sign Your Name — ASL Fingerspelling Game</title>
+  <meta name="description" content="Type your name, then sign each letter in ASL. A hand-tracking game powered by your webcam." />
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+
+  <!-- TF.js — exposes window.tf -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playwrite+NZ:wght@100..400&display=swap" />
+
+  <style>
+    /* ── RESET ── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    /* ── TOKENS ── */
+    :root {
+      --bg:     #FFBF00;
+      --red:    #D30000;
+      --white:  #FFFFFF;
+      --black:  #000000;
+      --grey:   #BCBCBC;
+      --radius: 18px;
+    }
+
+    html, body { height: 100%; overflow: hidden; }
+
+    body {
+      background: var(--bg);
+      font-family: system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+      color: var(--black);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ── SCREEN SYSTEM ── */
+    .screen {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+      /* Explicit yellow background on every screen so the grey camera card
+         (gameplay screen, later in DOM / higher stacking order) never bleeds
+         through inactive screens on any viewport size or browser. */
+      background: var(--bg);
+    }
+    .screen.active {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    /* ── BUTTONS ── */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-family: inherit;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--white);
+      background: var(--red);
+      border: none;
+      border-radius: 50px;
+      padding: 14px 32px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s, transform 0.12s, opacity 0.15s;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .btn:hover { background: #b80000; }
+    .btn:active { transform: scale(0.96); }
+    .btn:focus-visible { outline: 3px solid var(--black); outline-offset: 3px; }
+
+    .btn-secondary {
+      background: transparent;
+      color: var(--black);
+      border: 2px solid rgba(0,0,0,0.2);
+    }
+    .btn-secondary:hover { background: rgba(0,0,0,0.06); }
+
+    .btn-sm {
+      font-size: 14px;
+      padding: 9px 20px;
+    }
+
+    /* ══════════════════════════════════════════════
+       LANDING SCREEN
+    ══════════════════════════════════════════════ */
+    #screen-landing {
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .landing-inner {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+      padding: 0 6vw;
+      gap: 64px;
+    }
+
+    .landing-sticker {
+      position: relative;
+      width: clamp(280px, 48vw, 600px);
+      background: var(--white);
+      border-radius: 20px;
+      transform: rotate(-8deg);
+      box-shadow: 4px 6px 0 rgba(0,0,0,0.18);
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .landing-sticker-red {
+      background: var(--red);
+      padding: 18px 24px 16px;
+    }
+
+    /* Sticker + subtitle column on the left */
+    .landing-sticker-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    /* Subtitle sits outside the sticker, rotated the same angle, right-aligned */
+    .landing-below-sticker {
+      font-size: clamp(10px, 1.2vw, 14px);
+      font-style: italic;
+      color: var(--black);
+      font-weight: 500;
+      text-align: right;
+      white-space: nowrap;
+      align-self: flex-end;
+      transform: rotate(-8deg);
+      transform-origin: right top;
+      padding-right: 6px;
+    }
+
+    /* SIGN stacked above YOUR, centered, YOUR slightly narrower */
+    .landing-sticker-sign {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0;
+    }
+
+    .ls-sign {
+      font-size: clamp(32px, 5vw, 72px);
+      font-weight: 900;
+      color: var(--white);
+      line-height: 1;
+      letter-spacing: 2px;
+    }
+
+    .ls-your {
+      font-size: clamp(24px, 3.7vw, 54px);
+      font-weight: 900;
+      color: var(--white);
+      line-height: 1;
+      letter-spacing: 4px; /* extra spacing makes width match SIGN visually */
+    }
+
+    .landing-sticker-white {
+      padding: 10px 20px 16px;
+    }
+
+    .landing-name {
+      font-family: 'Playwrite NZ', cursive;
+      font-weight: 300;
+      font-size: clamp(56px, 10vw, 140px);
+      line-height: 0.95;
+      color: var(--black);
+      display: block;
+      text-align: center;
+    }
+
+    .landing-buttons {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      align-items: stretch;
+      flex-shrink: 0;
+    }
+
+    .landing-buttons .btn {
+      font-size: clamp(20px, 2.4vw, 28px);
+      padding: clamp(16px, 2vw, 24px) clamp(40px, 4.5vw, 80px);
+      min-width: 240px;
+    }
+
+    /* ─── MOBILE LANDING ─── */
+    @media (max-width: 700px) {
+      /* Sticker + buttons vertically centered — same as end-of-game layout */
+      .landing-inner {
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        padding: 24px;
+        gap: 16px;
+      }
+
+      .landing-sticker-col {
+        width: 88vw;
+        max-width: 380px;
+        align-items: center;
+        gap: 10px;
+      }
+
+      /* Sticker looks like the Hello My Name Is card — card with slight tilt */
+      .landing-sticker {
+        position: relative;
+        transform: rotate(-5deg);
+        width: 100%;
+        min-height: 0;
+        background: var(--white);
+        border-radius: var(--radius);
+        box-shadow: 4px 6px 0 rgba(0,0,0,0.18);
+        overflow: hidden;
+      }
+
+      /* Cancel the diagonal pseudo-element — card design doesn't use it */
+      .landing-sticker::before { display: none; }
+
+      /* Bottom red strip (matches .sticker-bottom-red in gameplay) */
+      .landing-sticker::after {
+        content: '';
+        display: block;
+        background: var(--red);
+        height: clamp(8px, 1.2vw, 14px);
+      }
+
+      /* Red header — like .sticker-top */
+      .landing-sticker-red {
+        position: static;
+        background: var(--red);
+        padding: 12px 20px 10px;
+        text-align: center;
+      }
+
+      .landing-sticker-sign {
+        align-items: center;
+        gap: 0;
+      }
+
+      .ls-sign {
+        font-size: clamp(34px, 11vw, 62px);
+        transform: none;
+        display: block;
+      }
+
+      .ls-your {
+        font-size: clamp(14px, 4.5vw, 24px);
+        transform: none;
+        display: block;
+        letter-spacing: 4px;
+      }
+
+      /* White body — like .sticker-body */
+      .landing-sticker-white {
+        position: static;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 12px 20px 14px;
+        pointer-events: auto;
+        z-index: auto;
+        inset: auto;
+      }
+
+      .landing-name {
+        font-size: clamp(52px, 18vw, 110px);
+        text-align: center;
+        line-height: 1;
+        text-transform: uppercase;
+        transform: none;
+        display: block;
+      }
+
+      /* Subtitle: below sticker, slight tilt matching card rotation */
+      .landing-below-sticker {
+        transform: rotate(-5deg);
+        transform-origin: right top;
+        text-align: right;
+        align-self: flex-end;
+        padding: 4px 4px 0;
+        margin-bottom: 6px;
+        white-space: nowrap;
+        font-size: 13px;
+      }
+
+      .landing-buttons {
+        width: 88vw;
+        max-width: 380px;
+        padding: 0;
+        align-items: stretch;
+        gap: 12px;
+      }
+
+      .landing-buttons .btn {
+        min-width: unset;
+        width: 100%;
+        font-size: 20px;
+        padding: 12px 24px;
+      }
+
+      .landing-buttons .btn-secondary {
+        background: var(--red);
+        color: var(--white);
+        border-color: transparent;
+      }
+
+      .landing-buttons .btn-secondary:hover { background: #b80000; }
+    }
+
+    /* ══════════════════════════════════════════════
+       HOW TO PLAY MODAL
+    ══════════════════════════════════════════════ */
+    #modal-htp, #modal-langs {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0,0,0,0.55);
+      z-index: 1000;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    #modal-htp.active, #modal-langs.active {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .htp-card {
+      background: var(--bg);
+      border-radius: 20px;
+      padding: 36px 40px 32px;
+      max-width: 440px;
+      width: 88%;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.25);
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .htp-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .htp-list li {
+      font-size: 20px;
+      font-weight: 500;
+      line-height: 1.4;
+    }
+    .htp-note {
+      font-size: 15px;
+      line-height: 1.5;
+      background: rgba(255,255,255,0.6);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    /* About sign languages modal */
+    .langs-card {
+      max-width: 560px;
+      max-height: 86vh;
+      overflow-y: auto;
+    }
+    .langs-title {
+      font-size: 24px;
+      font-weight: 800;
+      line-height: 1.2;
+    }
+    .langs-intro, .langs-outro {
+      font-size: 15px;
+      line-height: 1.5;
+    }
+    .langs-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .langs-list li {
+      background: var(--white);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .langs-list strong {
+      display: block;
+      font-size: 15px;
+      color: var(--red);
+    }
+
+    /* ══════════════════════════════════════════════
+       LANGUAGE SELECTION
+    ══════════════════════════════════════════════ */
+    #screen-language {
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .lang-inner {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+      padding: 0 6vw;
+      gap: 64px;
+    }
+
+    .lang-content {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 20px;
+      flex-shrink: 0;
+    }
+
+    .lang-label {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--black);
+      align-self: flex-start;
+    }
+
+    .lang-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .lang-btn {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-width: 110px;
+      padding: 18px 16px;
+      border-radius: 50px;
+      border: none;
+      font-family: inherit;
+      font-size: 20px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.12s, background 0.15s;
+    }
+    .lang-btn:focus-visible { outline: 3px solid var(--black); outline-offset: 3px; }
+
+    .lang-btn.active-lang {
+      background: var(--red);
+      color: var(--white);
+    }
+    .lang-btn.active-lang:hover { background: #b80000; }
+    .lang-btn.active-lang:active { transform: scale(0.96); }
+
+    .lang-btn.disabled-lang {
+      background: #C8C8C8;
+      color: #777;
+      cursor: default;
+      pointer-events: none;
+    }
+
+    .lang-full {
+      display: block;
+      font-size: 11px;
+      font-weight: 500;
+      margin-top: 2px;
+      opacity: 0.85;
+    }
+    .lang-info-btn {
+      align-self: flex-start;
+      background: none;
+      border: none;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--black);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+      padding: 4px 0;
+    }
+    .lang-info-btn:hover { color: var(--red); }
+
+    .coming-soon-badge {
+      position: absolute;
+      bottom: -8px;
+      right: -4px;
+      background: var(--red);
+      color: var(--white);
+      font-size: 8px;
+      font-weight: 800;
+      line-height: 1;
+      padding: 3px 5px;
+      border-radius: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+      white-space: nowrap;
+    }
+
+    @media (max-width: 700px) {
+      /* Centered column — same as landing and end-of-game layouts */
+      .lang-inner {
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        padding: 24px;
+        gap: 16px;
+        overflow-y: auto;
+      }
+
+      /* Restore card style — undo the full-width banner override */
+      .lang-inner .landing-sticker-col {
+        width: 88vw;
+        max-width: 380px;
+      }
+      .lang-inner .landing-sticker {
+        border-radius: var(--radius);
+      }
+
+      /* Language chooser: same width as the sticker card, centered */
+      .lang-content {
+        align-items: center;
+        width: 88vw;
+        max-width: 380px;
+        padding: 0;
+        gap: 14px;
+      }
+      .lang-label {
+        align-self: stretch;
+        text-align: center;
+        font-size: 20px;
+        font-weight: 700;
+      }
+      .lang-grid { grid-template-columns: repeat(3, 1fr); gap: 12px; width: 100%; }
+      .lang-info-btn { align-self: center; }
+      .lang-full { font-size: 10px; }
+      /* Rounded-rectangle buttons (not pill) to match the design mockup */
+      .lang-btn {
+        font-size: 14px;
+        font-weight: 700;
+        min-width: unset;
+        padding: 14px 6px;
+        border-radius: 16px;
+      }
+      /* Allow "Coming Soon" badge text to wrap onto two lines */
+      .coming-soon-badge {
+        white-space: normal;
+        text-align: center;
+        font-size: 9px;
+        line-height: 1.2;
+        max-width: 40px;
+        bottom: auto;
+        top: -10px;
+        right: -6px;
+        padding: 4px 5px;
+        border-radius: 8px;
+      }
+    }
+
+    /* ══════════════════════════════════════════════
+       NAME ENTRY
+    ══════════════════════════════════════════════ */
+    #screen-nameentry {
+      align-items: center;
+      justify-content: center;
+    }
+
+    .name-wrap {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    /* The HELLO/MY NAME IS / name sticker (shared with gameplay) */
+    .sticker {
+      background: var(--white);
+      border-radius: var(--radius);
+      box-shadow: 3px 4px 0 rgba(0,0,0,0.14);
+      overflow: hidden;
+      width: clamp(260px, 44vw, 500px);
+    }
+
+    .sticker-top {
+      background: var(--red);
+      padding: 10px 18px 8px;
+      text-align: center;
+    }
+
+    .sticker-hello {
+      font-size: clamp(22px, 3.5vw, 44px);
+      font-weight: 900;
+      color: var(--white);
+      letter-spacing: 1px;
+      line-height: 1;
+    }
+
+    .sticker-subtitle {
+      font-size: clamp(11px, 1.5vw, 17px);
+      font-weight: 700;
+      color: var(--white);
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      opacity: 0.9;
+    }
+
+    .sticker-body {
+      background: var(--white);
+      padding: 12px 18px 14px;
+      min-height: clamp(70px, 10vw, 120px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .sticker-bottom-red {
+      background: var(--red);
+      height: clamp(8px, 1.2vw, 14px);
+    }
+
+    /* Hidden real input — kept invisible but focusable so mobile virtual keyboard
+       appears when we call .focus() programmatically on it.
+       pointer-events:none is intentional: we redirect focus via JS, never by tap. */
+    #name-input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+      width: 1px;
+      height: 1px;
+      font-size: 16px; /* prevent iOS zoom on focus */
+    }
+
+    /* Init error overlay — sits inside sticker body alongside #gp-letters */
+    .gp-init-error {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 12px;
+      width: 100%;
+    }
+    .gp-init-error.hidden { display: none; }
+
+    /* Displayed name with cursor */
+    .name-display-area {
+      font-family: 'Playwrite NZ', cursive;
+      font-weight: 300;
+      font-size: clamp(34px, 6vw, 72px);
+      line-height: 1.1;
+      color: var(--black);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 1.2em;
+      cursor: text;
+      user-select: none;
+      width: 100%;
+    }
+
+    .name-cursor {
+      display: inline-block;
+      width: 2px;
+      height: 1em;
+      background: var(--black);
+      margin-left: 1px;
+      vertical-align: middle;
+      animation: blink 1s step-end infinite;
+    }
+
+    .name-display-area:not(.is-focused) .name-cursor { opacity: 0.35; animation: none; }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: 0; }
+    }
+
+    .name-hint-bubble {
+      position: absolute;
+      top: -16px;
+      right: -24px;
+      transform: translateX(100%);
+      background: var(--white);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-size: 14px;
+      font-weight: 500;
+      white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.14);
+      pointer-events: none;
+    }
+    .name-hint-bubble::after {
+      content: '';
+      position: absolute;
+      left: -8px;
+      top: 16px;
+      border: 8px solid transparent;
+      border-right-color: var(--white);
+      border-left: 0;
+    }
+
+    .name-shake {
+      animation: shake 0.35s ease;
+    }
+    @keyframes shake {
+      0%,100% { transform: translateX(0); }
+      20%     { transform: translateX(-6px); }
+      40%     { transform: translateX(6px); }
+      60%     { transform: translateX(-4px); }
+      80%     { transform: translateX(4px); }
+    }
+
+    /* Loading state within sticker */
+    .sticker-loading {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      width: 80%;
+    }
+    .loading-label {
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--black);
+      opacity: 0.5;
+    }
+    .loading-bar-track {
+      width: 100%;
+      height: 8px;
+      background: var(--white);
+      border-radius: 4px;
+      border: 1px solid rgba(0,0,0,0.1);
+      overflow: hidden;
+    }
+    .loading-bar-fill {
+      height: 100%;
+      background: var(--red);
+      border-radius: 4px;
+      animation: loadpulse 1.4s ease-in-out infinite;
+    }
+    @keyframes loadpulse {
+      0%   { width: 10%; }
+      50%  { width: 75%; }
+      100% { width: 10%; }
+    }
+
+    .name-submit-btn { display: none; }
+
+    @media (max-width: 700px) {
+      .sticker { width: 88vw; }
+      .name-hint-bubble { display: none; }
+      .name-submit-btn {
+        display: block;
+        width: 88vw;
+        max-width: 380px;
+        margin-top: 16px;
+        font-size: 20px;
+        padding: 14px 24px;
+      }
+    }
+
+    /* ══════════════════════════════════════════════
+       GAMEPLAY SCREEN
+    ══════════════════════════════════════════════ */
+    #screen-gameplay {
+      align-items: stretch;
+      justify-content: stretch;
+    }
+
+    /* ─── DESKTOP GAMEPLAY LAYOUT ─── */
+    .gp-layout {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Camera card */
+    .gp-camera-card {
+      position: absolute;
+      left: 14%;
+      top: 50%;
+      transform: translateY(-52%) rotate(-6deg);
+      width: 46%;
+      max-width: 580px;
+      border-radius: 22px;
+      overflow: hidden;
+      box-shadow: 6px 8px 24px rgba(0,0,0,0.22);
+      background: #888;
+      aspect-ratio: 4/3;
+    }
+
+    .gp-camera-card video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transform: scaleX(-1); /* mirror for selfie view */
+    }
+
+    .cam-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: #888;
+      color: var(--white);
+      font-size: 16px;
+      font-weight: 600;
+      text-align: center;
+      padding: 20px;
+    }
+    .cam-placeholder.hidden { display: none; }
+
+    .cam-placeholder-icon {
+      font-size: 36px;
+      opacity: 0.7;
+    }
+
+    .cam-placeholder-text {
+      font-size: 15px;
+      font-weight: 500;
+      opacity: 0.9;
+      max-width: 220px;
+      line-height: 1.4;
+      text-align: center;
+    }
+
+    .cam-switch-btn {
+      position: absolute;
+      bottom: 10px;
+      right: 10px;
+      background: rgba(0,0,0,0.4);
+      border: none;
+      border-radius: 50%;
+      width: 40px;
+      height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      color: white;
+      font-size: 18px;
+      transition: background 0.15s;
+    }
+    .cam-switch-btn:hover { background: rgba(0,0,0,0.6); }
+    .cam-switch-btn.hidden { display: none; }
+
+    /* Gameplay sticker — left edge slightly overlaps camera's right edge */
+    .gp-sticker-wrap {
+      position: absolute;
+      left: 48%;
+      top: 50%;
+      transform: translateY(-48%);
+      width: 40%;
+      max-width: 460px;
+      z-index: 2;
+    }
+
+    /* Feedback message under the name sticker */
+    .gp-feedback {
+      position: absolute;
+      left: 50%;
+      top: calc(100% + 14px);
+      transform: translateX(-50%);
+      z-index: 3;
+      max-width: 100%;
+      width: max-content;
+      padding: 10px 18px;
+      border-radius: 18px;
+      font-size: clamp(14px, 1.4vw, 18px);
+      font-weight: 700;
+      line-height: 1.3;
+      text-align: center;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.16);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+    .gp-feedback.visible {
+      opacity: 1;
+      animation: feedback-pop 0.35s ease;
+    }
+    .gp-feedback--success { background: var(--black); color: var(--white); }
+    .gp-feedback--error   { background: var(--white); color: var(--red); border: 2px solid var(--red); }
+    .gp-feedback--hint    { background: var(--white); color: var(--black); }
+    .gp-feedback--skip    { background: var(--white); color: #555; border: 2px dashed #999; }
+    @keyframes feedback-pop {
+      0%   { transform: translateX(-50%) scale(0.85); }
+      60%  { transform: translateX(-50%) scale(1.05); }
+      100% { transform: translateX(-50%) scale(1); }
+    }
+
+    .gp-sticker-wrap .sticker {
+      width: 100%;
+    }
+
+    /* Letters on sticker */
+    .sticker-letters {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 0 2px;
+      min-height: 1.2em;
+      width: 100%;
+      font-family: 'Playwrite NZ', cursive;
+      font-weight: 300;
+      font-size: clamp(36px, 5.5vw, 80px);
+      line-height: 1.1;
+    }
+
+    .letter-chip {
+      color: var(--grey);
+      transition: color 0.2s ease;
+    }
+    .letter-chip.done {
+      color: var(--black);
+    }
+    .letter-chip.current {
+      color: var(--red);
+    }
+    .letter-chip.skipped {
+      color: #9a9a9a;
+      text-decoration: underline dotted var(--red);
+      text-decoration-thickness: 2px;
+      text-underline-offset: 6px;
+    }
+
+    /* Guide image — bottom-right of the screen */
+    .gp-guide-wrap {
+      position: absolute;
+      right: -4%;
+      bottom: -6%;
+      /* 2/3 of previous size → 1/3 smaller */
+      width:  clamp(320px, 32vw, 427px);
+      height: clamp(320px, 32vw, 427px);
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .gp-guide-img {
+      /* Both images are stacked; they crossfade independently so the old
+         letter is never visible on top of the new one mid-transition. */
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      object-position: center;
+      display: block;
+      transition: opacity 0.2s ease;
+      filter: none;
+      opacity: 0;
+    }
+
+    .gp-guide-fallback {
+      display: none;
+      padding: 8px 12px;
+      background: rgba(255,255,255,0.85);
+      border-radius: 8px;
+      font-size: 11px;
+      text-align: center;
+      color: #555;
+      line-height: 1.3;
+    }
+
+    /* Tutorial popup (desktop only) */
+    #tutorial-popup {
+      position: absolute;
+      z-index: 10;
+      display: none;
+      background: var(--white);
+      border-radius: 14px;
+      padding: 14px 18px;
+      max-width: 280px;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.18);
+      flex-direction: column;
+      gap: 10px;
+      transition: opacity 0.2s ease;
+    }
+    #tutorial-popup.visible { display: flex; }
+
+    .tp-header {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .tp-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--red);
+      color: var(--white);
+      font-size: 14px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .tp-text {
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 1.4;
+      color: var(--black);
+    }
+    .tp-privacy {
+      font-size: 11px;
+      color: #555;
+      line-height: 1.4;
+    }
+    .tp-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Completion footer (desktop) */
+    .gp-completion-footer {
+      position: absolute;
+      bottom: 4%;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      text-align: center;
+      z-index: 5;
+      white-space: nowrap;
+    }
+    .gp-completion-footer.visible { display: flex; }
+
+    /* Desktop: lift the camera and sticker a little on completion so the
+       summary, fact and buttons fit below them */
+    @media (min-width: 851px) {
+      .gp-camera-card, .gp-sticker-wrap { transition: top 0.4s ease; }
+      .gp-layout--complete .gp-camera-card,
+      .gp-layout--complete .gp-sticker-wrap { top: 40%; }
+      /* keep the feedback message above the hand guide while it's showing */
+      .gp-sticker-wrap:has(.gp-feedback.visible) { z-index: 4; }
+    }
+
+    .completion-fact {
+      font-size: 13px;
+      line-height: 1.4;
+      max-width: 480px;
+      white-space: normal;
+      background: rgba(255,255,255,0.7);
+      border-radius: 10px;
+      padding: 6px 12px;
+    }
+
+    .completion-msg {
+      font-size: clamp(18px, 2.2vw, 28px);
+      font-weight: 600;
+      color: var(--black);
+    }
+    .completion-actions {
+      display: flex;
+      gap: 14px;
+    }
+
+    /* Error overlay within camera card */
+    .cam-error-msg {
+      font-size: 14px;
+      color: var(--white);
+      text-align: center;
+      font-weight: 500;
+      line-height: 1.4;
+      opacity: 0.85;
+    }
+
+    /* ─── MOBILE GAMEPLAY LAYOUT ─── */
+    @media (max-width: 850px) {
+      #screen-gameplay {
+        align-items: flex-start;
+        justify-content: flex-start;
+        overflow: hidden;
+      }
+
+      /* Single-viewport layout: camera → sticker, guide floats over bottom */
+      .gp-layout {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        width: 100%;
+        height: 100vh;
+        overflow: hidden;
+        padding: 12px 14px 16px;
+        gap: 10px;
+      }
+
+      .gp-camera-card,
+      .cam-placeholder {
+        background: var(--bg);
+      }
+
+      .cam-placeholder-icon,
+      .cam-placeholder-text { color: var(--black); }
+
+      .gp-camera-card {
+        position: static;
+        transform: none;
+        width: 100%;
+        max-width: none;
+        flex-shrink: 0;
+        aspect-ratio: 16/9;
+        border-radius: 16px;
+        box-shadow: 0 3px 12px rgba(0,0,0,0.2);
+      }
+
+      .gp-sticker-wrap {
+        position: relative;
+        left: 0;
+        top: auto;
+        transform: none;
+        width: 100%;
+        max-width: none;
+        flex-shrink: 0;
+        z-index: auto;
+      }
+
+      .gp-sticker-wrap .sticker {
+        width: 100%;
+      }
+
+      /* Guide floats at bottom center, overlaying the layout */
+      .gp-guide-wrap {
+        position: absolute;
+        bottom: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 99vw;
+        height: 99vw;
+        max-width: 495px;
+        max-height: 495px;
+        z-index: 10;
+      }
+
+      /* Images already position:absolute;inset:0 from base styles — no overrides needed */
+      .gp-guide-img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        object-position: center;
+      }
+
+      /* H guide: no special treatment needed at this size */
+      .gp-guide-wrap.guide-large {
+        justify-content: center;
+      }
+      .gp-guide-wrap.guide-large .gp-guide-img {
+        max-width: 100%;
+        object-position: center;
+      }
+
+      /* Completion centering: once guide is hidden, center remaining items */
+      .gp-layout.gp-layout--complete {
+        justify-content: center;
+        gap: 16px;
+      }
+
+      #tutorial-popup { display: none !important; }
+
+      .gp-completion-footer {
+        position: static;
+        transform: none;
+        width: 100%;
+        padding: 0 8px;
+        white-space: normal;
+      }
+
+      .gp-completion-footer.visible { display: flex; }
+
+      .gp-feedback {
+        top: calc(100% + 8px);
+        max-width: 92vw;
+        width: max-content;
+        white-space: normal;
+        font-size: 14px;
+        z-index: 11;
+      }
+      .completion-fact { font-size: 14px; max-width: 92vw; }
+
+      /* Sticker text sizes scaled for mobile */
+      .sticker-letters {
+        font-size: clamp(34px, 11vw, 60px);
+      }
+      .gp-sticker-wrap .sticker-hello {
+        font-size: clamp(22px, 6vw, 40px);
+      }
+      .gp-sticker-wrap .sticker-subtitle {
+        font-size: clamp(11px, 2.8vw, 17px);
+      }
+      .gp-sticker-wrap .sticker-body {
+        min-height: clamp(60px, 14vw, 100px);
+      }
+    }
+
+    /* ── STICKER SIZES in gameplay (desktop) ── */
+    .gp-sticker-wrap .sticker-hello {
+      font-size: clamp(20px, 3vw, 40px);
+    }
+    .gp-sticker-wrap .sticker-subtitle {
+      font-size: clamp(10px, 1.4vw, 16px);
+    }
+    .gp-sticker-wrap .sticker-body {
+      min-height: clamp(60px, 9vw, 110px);
+    }
+
+    /* ── REDUCED MOTION ── */
+    @media (prefers-reduced-motion: reduce) {
+      .screen { transition: none; }
+      .name-cursor { animation: none; opacity: 1; }
+      .letter-chip { transition: none; }
+      .loading-bar-fill { animation: none; width: 60%; }
+      .gp-feedback.visible { animation: none; }
+    }
+
+    /* ── ACCESSIBILITY FOCUS ── */
+    :focus-visible {
+      outline: 3px solid #000;
+      outline-offset: 2px;
+    }
+
+    /* ── UTIL ── */
+    .hidden { display: none !important; }
+    .visually-hidden {
+      position: absolute; width: 1px; height: 1px;
+      overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ══════════════════════════════════════════════
+       LANDING SCREEN
+  ══════════════════════════════════════════════ -->
+  <div id="screen-landing" class="screen active" role="main">
+    <div class="landing-inner">
+      <!-- Left: Big sticker + subtitle below -->
+      <div class="landing-sticker-col">
+        <div class="landing-sticker" aria-hidden="true">
+          <div class="landing-sticker-red">
+            <div class="landing-sticker-sign">
+              <span class="ls-sign">SIGN</span>
+              <span class="ls-your">YOUR</span>
+            </div>
+          </div>
+          <div class="landing-sticker-white">
+            <span class="landing-name">Name</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Buttons -->
+      <div class="landing-buttons">
+        <button class="btn" id="btn-start-game">Start Game</button>
+        <button class="btn btn-secondary" id="btn-how-to-play">How to Play</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       HOW TO PLAY MODAL
+  ══════════════════════════════════════════════ -->
+  <div id="modal-htp" role="dialog" aria-modal="true" aria-label="How to Play">
+    <div class="htp-card">
+      <ol class="htp-list" aria-label="Instructions">
+        <li>1. Type your name.</li>
+        <li>2. Allow camera access.</li>
+        <li>3. Show each letter in ASL.</li>
+      </ol>
+      <p class="htp-note">Fingerspelling means spelling a word letter by letter with your hand. Signers use it for names and new words. This game uses ASL, American Sign Language. Other countries sign differently!</p>
+      <button class="btn" id="btn-htp-done">Done</button>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       LANGUAGE SELECTION
+  ══════════════════════════════════════════════ -->
+  <div id="screen-language" class="screen" role="main">
+    <div class="lang-inner">
+      <!-- Left: same big sticker as landing (mobile: top banner) -->
+      <div class="landing-sticker-col">
+        <div class="landing-sticker" aria-hidden="true">
+          <div class="landing-sticker-red">
+            <div class="landing-sticker-sign">
+              <span class="ls-sign">SIGN</span>
+              <span class="ls-your">YOUR</span>
+            </div>
+          </div>
+          <div class="landing-sticker-white">
+            <span class="landing-name">Name</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: language chooser -->
+      <div class="lang-content">
+        <p class="lang-label">Choose your sign language</p>
+        <div class="lang-grid" role="group" aria-label="Language options">
+          <button class="lang-btn active-lang" id="lang-asl" aria-pressed="true">ASL<span class="lang-full">American</span></button>
+          <button class="lang-btn disabled-lang" disabled aria-disabled="true">BSL<span class="lang-full">British</span><span class="coming-soon-badge">Coming Soon</span></button>
+          <button class="lang-btn disabled-lang" disabled aria-disabled="true">IPSL<span class="lang-full">Indo-Pakistani</span><span class="coming-soon-badge">Coming Soon</span></button>
+          <button class="lang-btn disabled-lang" disabled aria-disabled="true">BISINDO<span class="lang-full">Indonesian</span><span class="coming-soon-badge">Coming Soon</span></button>
+          <button class="lang-btn disabled-lang" disabled aria-disabled="true">CSL<span class="lang-full">Chinese</span><span class="coming-soon-badge">Coming Soon</span></button>
+          <button class="lang-btn disabled-lang" disabled aria-disabled="true">FSL<span class="lang-full">Filipino</span><span class="coming-soon-badge">Coming Soon</span></button>
+        </div>
+        <button class="lang-info-btn" id="btn-lang-info" type="button">What are these sign languages?</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       ABOUT SIGN LANGUAGES MODAL
+  ══════════════════════════════════════════════ -->
+  <div id="modal-langs" role="dialog" aria-modal="true" aria-labelledby="langs-title">
+    <div class="htp-card langs-card">
+      <h2 class="langs-title" id="langs-title">One world, many sign languages</h2>
+      <p class="langs-intro">There's no single universal sign language. More than 300 are used around the world, each with its own grammar and history, shaped by its own Deaf community.</p>
+      <ul class="langs-list">
+        <li><strong>ASL · American Sign Language</strong>Used in the United States and much of Canada. Fingerspelling uses one hand. Surprisingly, it's closer to French Sign Language than to British Sign Language.</li>
+        <li><strong>BSL · British Sign Language</strong>Used in the UK. Fingerspelling uses two hands. The US and UK share English, but ASL and BSL are different languages.</li>
+        <li><strong>IPSL · Indo-Pakistani Sign Language</strong>Used across India and Pakistan. In India it's often called ISL.</li>
+        <li><strong>BISINDO · Bahasa Isyarat Indonesia</strong>Indonesian Sign Language, grown from Indonesia's Deaf communities. It's different from SIBI, a signing system created for schools.</li>
+        <li><strong>CSL · Chinese Sign Language</strong>Used by Deaf communities in China.</li>
+        <li><strong>FSL · Filipino Sign Language</strong>The national sign language of the Philippines, recognised by law in 2018.</li>
+      </ul>
+      <p class="langs-outro">Fingerspelling is mostly for names and new words. Many Deaf people also have a <strong>name sign</strong>, a personal sign given by their community.</p>
+      <button class="btn" id="btn-langs-done">Got it</button>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       NAME ENTRY
+  ══════════════════════════════════════════════ -->
+  <div id="screen-nameentry" class="screen" role="main">
+    <div class="name-wrap">
+      <div class="sticker" id="name-sticker" role="group" aria-label="Name tag">
+        <div class="sticker-top">
+          <div class="sticker-hello">HELLO</div>
+          <div class="sticker-subtitle">MY NAME IS</div>
+        </div>
+        <div class="sticker-body" id="name-body">
+          <!-- Clickable display area -->
+          <div class="name-display-area" id="name-display" aria-hidden="true">
+            <span id="name-text"></span><span class="name-cursor" id="name-cursor"></span>
+          </div>
+          <!-- The real text input (visually hidden). The display above mirrors it. -->
+          <input id="name-input" type="text" inputmode="text" aria-label="Type your name"
+                 autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                 enterkeyhint="go" />
+        </div>
+        <div class="sticker-bottom-red"></div>
+      </div>
+
+      <!-- Desktop hint bubble -->
+      <div class="name-hint-bubble" aria-hidden="true">Type your name and hit enter.</div>
+
+      <!-- Mobile submit button -->
+      <button class="btn name-submit-btn" id="name-submit-btn" aria-label="Submit name">Let's Go →</button>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       GAMEPLAY SCREEN
+  ══════════════════════════════════════════════ -->
+  <div id="screen-gameplay" class="screen" role="main">
+    <div class="gp-layout" id="gp-layout">
+
+      <!-- Camera card -->
+      <div class="gp-camera-card" id="gp-camera-card">
+        <video id="gp-video" playsinline muted autoplay></video>
+
+        <!-- Camera placeholder / error overlay -->
+        <div class="cam-placeholder" id="cam-placeholder">
+          <div class="cam-placeholder-icon">📷</div>
+          <div class="cam-placeholder-text" id="cam-placeholder-text">Waiting for camera…</div>
+          <button class="btn btn-sm hidden" id="cam-try-again">Try Again</button>
+        </div>
+
+        <!-- Camera switch -->
+        <button class="cam-switch-btn hidden" id="cam-switch-btn" aria-label="Switch camera">⇄</button>
+      </div>
+
+      <!-- Sticker (HELLO / MY NAME IS / letters) -->
+      <div class="gp-sticker-wrap" id="gp-sticker-wrap">
+        <div class="sticker">
+          <div class="sticker-top">
+            <div class="sticker-hello">HELLO</div>
+            <div class="sticker-subtitle" id="gp-sticker-subtitle">MY NAME IS</div>
+          </div>
+          <div class="sticker-body" id="gp-sticker-body">
+            <div class="sticker-letters" id="gp-letters" aria-live="polite" aria-label="Name progress"></div>
+            <!-- Stable error overlay — shown in place of letters on init failure -->
+            <div class="gp-init-error hidden" id="gp-init-error" role="alert" aria-live="assertive"></div>
+          </div>
+          <div class="sticker-bottom-red"></div>
+        </div>
+        <!-- Feedback: success, wrong letter, hints, skipped -->
+        <div class="gp-feedback" id="gp-feedback" role="status" aria-live="polite"></div>
+      </div>
+
+      <!-- Guide image — bottom right of the screen -->
+      <div class="gp-guide-wrap" id="gp-guide-wrap">
+        <img class="gp-guide-img" id="gp-guide-img-a" src="" alt="" />
+        <img class="gp-guide-img" id="gp-guide-img-b" src="" alt="" />
+        <div class="gp-guide-fallback" id="gp-guide-fallback">Guide unavailable</div>
+      </div>
+
+      <!-- Desktop tutorial popup -->
+      <div id="tutorial-popup" role="dialog" aria-modal="false" aria-live="polite">
+        <div class="tp-header">
+          <div class="tp-num" id="tp-num">1</div>
+          <div class="tp-text" id="tp-text"></div>
+        </div>
+        <div class="tp-privacy hidden" id="tp-privacy">Your camera is only used for the game and isn't recorded or uploaded.</div>
+        <div class="tp-actions" id="tp-actions"></div>
+      </div>
+
+      <!-- Completion footer -->
+      <div class="gp-completion-footer" id="gp-completion-footer">
+        <div class="completion-msg" id="completion-msg"></div>
+        <p class="completion-fact" id="completion-fact"></p>
+        <div class="completion-actions">
+          <button class="btn" id="btn-retry">Retry</button>
+          <button class="btn" id="btn-try-new-name">Try new name</button>
+        </div>
+      </div>
+
+    </div><!-- /gp-layout -->
+  </div><!-- /screen-gameplay -->
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
